@@ -1,5 +1,7 @@
 # API reference
 
+All public routes use scheduling's base URL. Prescription and medical-record requests are forwarded to the clinical service over authenticated HTTP. Clients continue using Basic Auth and CSRF; internal service keys and actor headers are never required in Postman.
+
 Base URL: `http://localhost:8080`. PostgreSQL IDs are numbers; MongoDB document IDs are strings. Timestamps use ISO 8601 UTC. Use synthetic clinical content for development.
 
 ## Authentication and errors
@@ -8,7 +10,7 @@ Protected routes require Basic Auth with an enabled account's email/password. Wr
 
 | Method | Path | Access | Result |
 | --- | --- | --- | --- |
-| GET | `/actuator/health` | Public | `200` aggregate health |
+| GET | `/actuator/health` | Public | `200` scheduling process and database health |
 | GET | `/api/auth/me` | Authenticated | `200` account identity/role |
 | GET | `/api/auth/csrf` | Authenticated | `200` header name and token |
 

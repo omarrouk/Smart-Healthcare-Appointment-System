@@ -1,161 +1,140 @@
 # Smart Healthcare Appointment System
 
-A Spring Boot 3 REST API for managing doctors, patients, appointments, prescriptions, and medical records. This university project demonstrates Spring Security, JPA/Hibernate, MongoDB, AOP, and dependency injection. It has no frontend.
+A Java 17 / Spring Boot 3 healthcare REST API split into independently runnable services. There is no frontend. The public API retains HTTP Basic Auth, CSRF protection, role checks, and resource ownership.
 
-## Features
+## Services
 
-- Basic Auth, BCrypt passwords, and ADMIN/DOCTOR/PATIENT roles with resource ownership.
-- Admin doctor/patient management, specialty search, and patient profile updates.
-- Fixed 30-minute slots with database protection against concurrent bookings.
-- Cancellation, completion, preserved appointment history, and own appointments filtered by UTC date.
-- MongoDB clinical documents with author/patient access and optimistic version checks.
-- Local chatbot guidance, AOP operation logs, request-scoped IDs, and doctor caching.
+| Service | Responsibility | Data ownership | Local port |
+| --- | --- | --- | --- |
+| `scheduling-service` | Public API, authentication, accounts, doctor/patient management, slots, appointments, and clinical request routing | PostgreSQL | 8080 |
+| `clinical-service` | Prescriptions, medical records, clinical history, and optimistic document updates | MongoDB | 8081, loopback only |
+| `chatbot-service` | External provider requests and role-based model selection | No clinical database | 8090, loopback only |
 
-The default offline chatbot uses English keyword rules (`CHATBOT_MODE=stub`). The optional independent [AI service](chatbot-service/README.md) selects a configured model per authenticated role (`CHATBOT_MODE=remote`). It has no clinical-database access. Remote mode sends submitted text to the configured provider; offline mode needs no provider account.
+`healthcare-contracts` is a Java library containing clinical request/response types, role values, and the authorization contract. It is not a running service and contains no persistence entities or repositories. Services communicate through HTTP rather than sharing repositories or databases.
 
-## Stack
+Scheduling remains the public entry point. Patients and doctors continue to call `/api/prescriptions` and `/api/medical-records` there. It authenticates the user and forwards only a server-derived actor ID to clinical. Clinical authenticates that service call and asks scheduling to verify the enabled account, profile, appointment ownership, and completion state. Client-supplied actor/role headers cannot override the authenticated account.
 
-| Component | Configuration |
-| --- | --- |
-| Java | Target 17; JDK 17 or 21 |
-| Spring Boot | 3.5.16 |
-| Build | Maven wrapper |
-| Relational data | JPA, Hibernate, PostgreSQL 17, Flyway |
-| Documents | Spring Data MongoDB, MongoDB 8.0 |
-| Security | Spring Security, HTTP Basic, BCrypt, CSRF |
-| Cache | Hibernate JCache with Caffeine |
-| Tests | JUnit 5, Mockito, MockMvc, real databases, Postman/Newman |
+## Prerequisites and configuration
 
-The Spring Boot parent manages dependency versions.
+Use JDK 17 or 21, Docker Desktop with Linux containers, and PowerShell. Run commands from the project root.
+
+```powershell
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
+```
+
+Set private `POSTGRES_PASSWORD` and `MONGO_PASSWORD` values in `.env`. Preserve existing database credentials when reusing volumes. Generate two different private internal keys with `[guid]::NewGuid().ToString('N')` and set:
+
+```dotenv
+SCHEDULING_SERVICE_KEY=<private-scheduling-key>
+CLINICAL_SERVICE_KEY=<private-clinical-key>
+SCHEDULING_SERVICE_URL=http://127.0.0.1:8080
+CLINICAL_SERVICE_URL=http://127.0.0.1:8081
+```
+
+Keep these keys out of Postman and frontend code. The clinical process requires both keys. Each application imports the root `.env` when launched from this directory; OS environment variables take precedence. `.env`, local prompts, Postman exports, connection settings, logs, and build artifacts remain excluded from Git.
+
+For the first administrator, set `BOOTSTRAP_ADMIN_ENABLED=true`, choose `BOOTSTRAP_ADMIN_EMAIL`, and set a private `BOOTSTRAP_ADMIN_PASSWORD` of 8-72 characters and at most 72 UTF-8 bytes. After the first successful scheduling startup, set bootstrapping to `false` and restart. Existing administrators are skipped without resetting passwords.
 
 ## Run locally
 
-Use PowerShell from the project root. Install a JDK and start Docker Desktop with Linux containers.
+Start databases and build/test all modules:
 
-~~~powershell
-java -version
-docker info
-if (!(Test-Path .env)) { Copy-Item .env.example .env }
-~~~
+```powershell
+docker compose up -d --wait postgres mongo
+.\mvnw.cmd verify
+```
 
-Set nonempty `POSTGRES_PASSWORD` and `MONGO_PASSWORD` in local `.env`. Use different values with letters, digits, and hyphens so Compose and Spring parse them consistently. Preserve an existing configuration and its database credentials.
+Start scheduling in one terminal:
 
-For a database without an administrator, also set:
+```powershell
+java -jar scheduling-service/target/scheduling-service-0.0.1-SNAPSHOT.jar
+```
 
-| Variable | First-start value |
-| --- | --- |
-| `BOOTSTRAP_ADMIN_ENABLED` | `true` |
-| `BOOTSTRAP_ADMIN_EMAIL` | Your chosen admin email |
-| `BOOTSTRAP_ADMIN_PASSWORD` | Your chosen password: 8–72 characters and at most 72 UTF-8 bytes |
+Start clinical in another:
 
-~~~powershell
-docker compose up -d --wait
-.\mvnw.cmd clean verify
-.\mvnw.cmd spring-boot:run
-~~~
+```powershell
+java -jar clinical-service/target/clinical-service-0.0.1-SNAPSHOT.jar
+```
 
-The first build downloads Maven/dependencies. Both databases must be healthy. Tests disable admin bootstrapping and create their own fixtures.
+Both use the existing database names and collections by default; no data reset is required. Scheduling has no MongoDB driver/repository dependency, and clinical has no PostgreSQL/JPA dependency. Database credentials are consumed only by their owning service.
 
-After the first successful app startup, set `BOOTSTRAP_ADMIN_ENABLED=false` and restart. Bootstrapping skips an existing administrator; it does not reset passwords or promote another account.
+Check each process separately:
 
-Check from another terminal:
-
-~~~powershell
+```powershell
 Invoke-RestMethod http://localhost:8080/actuator/health
-~~~
+Invoke-RestMethod http://127.0.0.1:8081/actuator/health
+```
 
-Expect `{"status":"UP"}`. GET `http://localhost:8080/api/auth/me` in Postman with Basic Auth using the administrator email/password. Expect `200` and `role: ADMIN`.
+An individual health response describes that process and its own database, not the entire platform. If clinical is unavailable, clinical routes return `503`; scheduling routes remain usable. If scheduling cannot authorize an actor, clinical fails closed.
 
-To run the packaged application instead:
+For a different scheduling port, update both `SERVER_PORT` and the callback `SCHEDULING_SERVICE_URL`. Stop old instances before reusing their ports. Ctrl+C stops each JAR. `docker compose stop postgres mongo` preserves the existing database data.
 
-~~~powershell
-java -jar .\target\smart-healthcare-0.0.1-SNAPSHOT.jar
-~~~
+## Chatbot
 
-Run from the project root so `.env` is found. Stop the old app before starting another on its port. Ctrl+C stops the app; this stops databases while preserving their data:
+`CHATBOT_MODE=stub` keeps deterministic offline guidance in the public application and requires no provider. For the separate AI service, set `CHATBOT_MODE=remote`, a private `CHATBOT_SERVICE_KEY`, and provider settings. Example Groq configuration:
 
-~~~powershell
-docker compose stop
-~~~
+```dotenv
+CHATBOT_API_URL=https://api.groq.com/openai/v1
+CHATBOT_API_KEY=<private-groq-key>
+CHATBOT_ADMIN_MODEL=openai/gpt-oss-20b
+CHATBOT_DOCTOR_MODEL=openai/gpt-oss-120b
+CHATBOT_PATIENT_MODEL=qwen/qwen3.8-27b
+CHATBOT_MAX_COMPLETION_TOKENS=1024
+```
 
-## Configuration
+Then start the third application:
 
-Spring imports `.env` as a properties file; Compose reads the same file. OS environment variables override imported values.
+```powershell
+java -jar chatbot-service/target/healthcare-chatbot-0.0.1-SNAPSHOT.jar
+```
 
-| Variables | Default / purpose |
-| --- | --- |
-| `POSTGRES_HOST`, `POSTGRES_PORT` | `localhost`, `5432` |
-| `POSTGRES_DB`, `POSTGRES_USER` | `smart_healthcare`, `healthcare` |
-| `POSTGRES_PASSWORD` | Required |
-| `MONGO_HOST`, `MONGO_PORT` | `localhost`, `27017` |
-| `MONGO_DATABASE`, `MONGO_USERNAME` | `smart_healthcare`, `healthcare` |
-| `MONGO_PASSWORD` | Required; authenticates against `admin` |
-| `BOOTSTRAP_ADMIN_ENABLED` | `false`; opt in for initial admin creation |
-| `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_PASSWORD` | Initial admin credentials |
-| `SERVER_PORT` | `8080` |
-| `DOCTOR_CACHE_ENABLED` | `true` |
-| `DOCTOR_CACHE_MAX_ENTRIES` | `1000`; positive capacity |
-| `DOCTOR_CACHE_TTL_SECONDS` | `300`; positive expiry after a cache write |
+Provider URLs, model access, and quotas depend on the account. Qwen is a preview model. The completion limit includes reasoning tokens and accepts 1-4096; larger values can increase usage. Provider failures return `503` without silently switching to static guidance. Use synthetic messages; remote mode sends submitted text to the provider. The service cannot read clinical databases or execute application actions. See [chatbot configuration](chatbot-service/README.md).
 
-Database containers bind to `127.0.0.1` and use named volumes. Their initialization users are for local development. Initialization passwords apply when a volume is first created; editing `.env` does not change an existing database password.
+## Run with Docker Compose
 
-Flyway owns PostgreSQL migrations; Hibernate uses `ddl-auto: validate`. Keep applied migrations unchanged. MongoDB creates clinical collections and history indexes at startup.
+The existing database services and named volumes are retained. To build and start scheduling and clinical containers:
 
-Basic Auth requires HTTPS beyond localhost. Credentials, local prompts, Postman files, connection configuration, logs, and build artifacts stay excluded from Git.
+```powershell
+docker compose --profile services up -d --build --wait
+```
 
-## Using the API
+When `.env` has `CHATBOT_MODE=remote` and valid provider/internal keys, include the AI profile:
 
-Protected requests use Basic Auth. There is no login token or authenticated session. Before POST, PUT, PATCH, or DELETE:
+```powershell
+docker compose --profile services --profile ai up -d --build --wait
+```
 
-1. GET `/api/auth/csrf` using the same account and host.
-2. Retain the returned cookie in Postman.
-3. Add the token under its returned `headerName`, normally `X-XSRF-TOKEN`.
-4. Send JSON with `Content-Type: application/json`.
+Only scheduling's HTTP port is published to the host. Clinical and chatbot communicate on the private Compose network. Compose injects each service's required credentials and uses service DNS names instead of host loopback URLs. The application images run as a non-root user and do not contain `.env` or provider keys.
 
-Refresh the token for each write. A valid CSRF token does not grant authentication or permission.
+## API and business rules
 
-| Role | Main workflow |
-| --- | --- |
-| ADMIN | Manage doctors/patients; create/delete unused slots |
-| PATIENT | Search, book/cancel own appointments, update own profile, read own history |
-| DOCTOR | View/complete own appointments; create clinical documents and update authored documents |
+Use the public scheduling URL in Postman. Protected requests require Basic Auth with an enabled account. Before a write, fetch `/api/auth/csrf` using the same account/host, retain its cookie, and send the token using the returned `headerName`, normally `X-XSRF-TOKEN`. A CSRF token does not authenticate the caller.
 
-Clinical creation requires a completed appointment. Admin account management does not grant clinical-document access. Appointment history prevents deleting its doctor, patient, or slot.
+- ADMIN manages doctors, patients, and slots but does not gain clinical-document access.
+- PATIENT searches doctors, books/cancels own appointments, updates own profile, and reads own history.
+- DOCTOR views/completes own appointments and creates or updates authorized clinical documents.
 
-See the [API reference](docs/API.md) for all endpoints, bodies, ownership rules, validation, and status codes.
+Slots last 30 minutes and align to UTC half-hours. PostgreSQL's partial unique index allows only one BOOKED or COMPLETED appointment per slot. Cancellation/completion use row locks; completed appointments are terminal. Cancellation releases availability while retaining history. Existing appointment history prevents deleting the related doctor, patient, or slot.
 
-## Architecture and verification
+Clinical writes require a completed doctor-owned appointment. MongoDB documents retain SQL identifiers as references, not foreign-database access. Version checks reject stale document updates with `409`. Because completion is terminal and SQL history prevents deleting related profiles, clinical authorization does not require a distributed write transaction.
 
-- [Architecture](docs/ARCHITECTURE.md): relationships, transactions, concurrency, DI, scopes, lifecycle, AOP, and caching.
-- [Testing](docs/TESTING.md): coverage, fixtures, Postman order, and final results.
-- [AI provider setup](chatbot-service/README.md): independent service, role-based model selection, and verification.
+Services use constructor injection. Application services are singleton beans; operation log IDs are request-scoped. The doctor cache is initialized by a bean factory and closed at context shutdown. Hibernate's first-level cache belongs to its persistence context; bounded second-level doctor caching is local to scheduling and invalidated/refreshed on committed changes. Disable it for out-of-band or independently writing database clients. Clinical records, availability queries, and authentication are not cached.
 
-~~~powershell
-docker compose up -d --wait
-.\mvnw.cmd clean verify
-.\mvnw.cmd -f chatbot-service/pom.xml verify
-~~~
+See [API reference](docs/API.md) and [service architecture](docs/ARCHITECTURE.md).
 
-Final regression: **228 backend Maven tests plus 14 independent chatbot-service tests**, with no failures or skipped tests. The main Postman collection contains **194 saved requests and 317 assertions**, organized into six workflows. The live Groq chatbot workflow also passed 52 assertions with free-tier pacing. The testing guide records the tested environment and live checks.
+## Verification
 
-Doctor caching is local to one process. Hibernate updates/deletes invalidate state; authentication and availability queries are not cached. Disable second-level caching for independently writing instances or out-of-band SQL changes.
+```powershell
+.\mvnw.cmd verify
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File scripts/verify-platform.ps1
+```
 
-## Troubleshooting
+The platform script starts three real application processes, two owned temporary databases, and a local test provider. It exercises booking conflicts, clinical permissions/versioning, trusted actor forwarding, chatbot model selection, and dependency outages. It cleans up only its own processes, containers, and temporary credential files. It does not contact a paid AI provider or reset development volumes.
 
-| Symptom | Check |
-| --- | --- |
-| Docker unavailable | Start Docker Desktop and wait for `docker info`. |
-| Port occupied | Change the relevant port in `.env`, restart, and update the client URL. |
-| `ECONNREFUSED` | Confirm the app is running and the Healthcare base URL uses its port. |
-| Java/release error | Check `JAVA_HOME`, `java -version`, and `.\mvnw.cmd --version`. |
-| Database authentication failure | Check existing volume credentials and `.env`; do not delete volumes as a password fix. |
-| Maven download failure | Restore access to Maven Central and rerun. |
-| Flyway checksum mismatch | Restore the applied migration; use another migration for changes. |
-| MongoDB startup/index error | Check availability, credentials, and index-creation permission. |
-| `401` | Use an enabled stored account's email/password; bootstrap settings do not reset it. |
-| CSRF `403` | Fetch a fresh token on the same host and retain its cookie. |
-| `Access denied` `403` | Check role and ownership. |
-| Booking `409` | Refresh availability; the slot is occupied, expired, or unavailable. |
-| Clinical-write `409` | Complete the owned appointment first, or reload a stale version. |
-| Delete `409` | History is preserved; delete only unused profiles/slots. |
-| Cache startup error | Use positive capacity/TTL and restart after changes. |
+To include the existing ignored Postman collection:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File scripts/verify-platform.ps1 -RunPostman
+```
+
+The collection keeps its public URLs and namespaced Healthcare variables. For live Groq runs, match the three `healthcareChatbot...Model` variables to the configured models and use `healthcareChatbotDelayMs` to respect free-tier rate limits. Provider and internal service keys stay on the server. See [testing details](docs/TESTING.md).

@@ -39,6 +39,95 @@ services:
       retries: 20
       start_period: 10s
 
+  scheduling-service:
+    profiles: [services]
+    build:
+      context: .
+      args:
+        SERVICE: scheduling-service
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_DB: ${POSTGRES_DB:-smart_healthcare}
+      POSTGRES_USER: ${POSTGRES_USER:-healthcare}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      SERVER_PORT: 8080
+      BOOTSTRAP_ADMIN_ENABLED: ${BOOTSTRAP_ADMIN_ENABLED:-false}
+      BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
+      SCHEDULING_SERVICE_KEY: ${SCHEDULING_SERVICE_KEY:-}
+      CLINICAL_SERVICE_URL: http://clinical-service:8081
+      CLINICAL_SERVICE_KEY: ${CLINICAL_SERVICE_KEY:-}
+      CHATBOT_MODE: ${CHATBOT_MODE:-stub}
+      CHATBOT_SERVICE_URL: http://chatbot-service:8090
+      CHATBOT_SERVICE_KEY: ${CHATBOT_SERVICE_KEY:-}
+      DOCTOR_CACHE_ENABLED: ${DOCTOR_CACHE_ENABLED:-true}
+      DOCTOR_CACHE_MAX_ENTRIES: ${DOCTOR_CACHE_MAX_ENTRIES:-1000}
+      DOCTOR_CACHE_TTL_SECONDS: ${DOCTOR_CACHE_TTL_SECONDS:-300}
+    ports:
+      - "127.0.0.1:${SERVER_PORT:-8080}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, java, -cp, /app/health, HealthCheck, "http://localhost:8080/actuator/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+
+  clinical-service:
+    profiles: [services]
+    build:
+      context: .
+      args:
+        SERVICE: clinical-service
+    environment:
+      MONGO_HOST: mongo
+      MONGO_DATABASE: ${MONGO_DATABASE:-smart_healthcare}
+      MONGO_USERNAME: ${MONGO_USERNAME:-healthcare}
+      MONGO_PASSWORD: ${MONGO_PASSWORD}
+      CLINICAL_BIND_ADDRESS: 0.0.0.0
+      CLINICAL_PORT: 8081
+      CLINICAL_SERVICE_KEY: ${CLINICAL_SERVICE_KEY:-}
+      SCHEDULING_SERVICE_URL: http://scheduling-service:8080
+      SCHEDULING_SERVICE_KEY: ${SCHEDULING_SERVICE_KEY:-}
+    expose: [8081]
+    depends_on:
+      mongo:
+        condition: service_healthy
+      scheduling-service:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, java, -cp, /app/health, HealthCheck, "http://localhost:8081/actuator/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+
+  chatbot-service:
+    profiles: [ai]
+    build:
+      context: .
+      args:
+        SERVICE: chatbot-service
+    environment:
+      CHATBOT_BIND_ADDRESS: 0.0.0.0
+      CHATBOT_PORT: 8090
+      CHATBOT_SERVICE_KEY: ${CHATBOT_SERVICE_KEY:-}
+      CHATBOT_API_URL: ${CHATBOT_API_URL:-https://api.openai.com/v1}
+      CHATBOT_API_KEY: ${CHATBOT_API_KEY:-}
+      CHATBOT_ADMIN_MODEL: ${CHATBOT_ADMIN_MODEL:-gpt-4.1-mini}
+      CHATBOT_DOCTOR_MODEL: ${CHATBOT_DOCTOR_MODEL:-gpt-4.1}
+      CHATBOT_PATIENT_MODEL: ${CHATBOT_PATIENT_MODEL:-gpt-4.1-nano}
+      CHATBOT_MAX_COMPLETION_TOKENS: ${CHATBOT_MAX_COMPLETION_TOKENS:-256}
+    expose: [8090]
+    healthcheck:
+      test: [CMD, java, -cp, /app/health, HealthCheck, "http://localhost:8090/actuator/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+
 volumes:
   postgres_data:
   mongo_data:

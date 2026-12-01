@@ -1,0 +1,14 @@
+.git
+.env
+.env.*
+.run
+.tools
+.codex
+.mcp.json
+SMART_HEALTHCARE_CODEX_PROMPT.md
+postman
+**/target
+.idea
+.vscode
+**/*.log
+**/*.pptx
